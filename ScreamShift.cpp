@@ -16,6 +16,41 @@
 //  Sound (bonus): all music / effects are synthesised in code at start-up and
 //  played through the Windows waveOut API, so no external sound files needed.
 // ============================================================================
+//
+//  QUICK INDEX  -  press Ctrl+F and search for the tag (with the brackets)
+//  ---------------------------------------------------------------------------
+//  NUMBERS TO TWEAK
+//    [RULES]        shift length, quota, lives, cooldown, power-up time
+//    [JUMP]         jump strength (P.vy = 660)
+//    [GRAVITY]      how fast the player falls back down
+//    [MOVE-SPEED]   player walk speed + speed power-up multiplier
+//    [SCREEN-EDGES] how far left/right the player can go
+//    [RIVAL-SPEED]  rival walking speed (grows during the shift)
+//    [RIVAL-CAMO]   how long the rival stays visible / hidden
+//    [RIVAL-PUSH]   rival hitbox + how hard it pushes the player
+//    [FALL-SPEED]   how fast items fall (and how much faster over time)
+//    [ITEM-CHANCES] % chance of canister / laugh / toxic / power-up
+//    [POWERUP-SCHEDULE] guaranteed power-ups at fixed seconds
+//    [DOOR-SPEED]   how fast the doors slide on the rail
+//    [DROP-RATE]    time between door drops (gets shorter over time)
+//    [HITBOX]       player catch box (also edit [RIVAL-PUSH] if resizing)
+//    [SCORING]      points per canister / laugh, power-up effects
+//    [TOXIC-HIT]    what a sock/duck does (lose life, freeze, 2319 alarm)
+//  FEATURES / WHERE THINGS HAPPEN
+//    [CAMO-COLOR]   col(): the colour trick that makes the rival fade
+//    [STATES]       game screens, door stages, item types
+//    [RESET]        starting positions of everything
+//    [STEAL]        rival steals items
+//    [WIN-LOSE]     the three ways a shift ends
+//    [DRAW-ORDER]   what is drawn on top of what
+//    [DRAW-PLAYER]  where the player is positioned/flipped (invisible etc.)
+//    [HUD]          top bar: score, timer, lives, quota, station
+//    [2319-FLASH]   red/yellow alarm screen flash + pause screen
+//    [KEYS]         keyboard controls
+//    [STATION-CLICK] mouse click on a door (Door Station)
+//    [FPS]          game loop timer (16 ms = ~60 FPS)
+//    [WINDOW]       window size, title, OpenGL setup, callbacks
+// ============================================================================
 
 #define _USE_MATH_DEFINES
 #define _CRT_SECURE_NO_WARNINGS          // lets sprintf compile in Visual Studio
@@ -57,6 +92,7 @@ static const float FLOOR_Y = 90.f;              // top of the Scare Floor
 static const float RAIL_Y0 = 618.f, RAIL_Y1 = 636.f;
 static const float HUD_Y0 = 652.f;
 static const float DOOR_W = 70.f, DOOR_H = 106.f, DOOR_TOP = 610.f;
+// [RULES] ---- main game rules -------------------------------------------
 static const float SHIFT_TIME = 90.f;           // seconds in a shift
 static const int   QUOTA = 300;                 // scream points needed
 static const int   MAX_LIVES = 5;
@@ -74,7 +110,7 @@ static float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 
 static int winW = 1000, winH = 700;
 
-// Camouflage factor used by col(): 0 = normal colours, 1 = blends into wall.
+// [CAMO-COLOR] Camouflage factor used by col(): 0 = normal colours, 1 = blends into wall.
 static float gCamo = 0.f;
 static void col(float r, float g, float b, float a = 1.f) {
     if (gCamo > 0.f) {
@@ -388,6 +424,7 @@ namespace Audio { inline void init() {} inline void playMusic() {} inline void s
 // ============================================================================
 //  Game objects
 // ============================================================================
+// [STATES] screens / how the shift ended / door stages / item types
 enum { ST_START, ST_PLAY, ST_END };
 enum { END_QUOTA, END_LOSE, END_SHIFT };
 enum { D_IDLE, D_WARN, D_OPENING, D_OPEN, D_CLOSING };
@@ -445,7 +482,7 @@ static void popup(const char* t, float x, float y, int pal) {
     Popup p; p.text = t; p.x = x; p.y = y; p.life = 1.1f; p.pal = pal; popups.push_back(p);
 }
 
-static void resetGame() {
+static void resetGame() {                     // [RESET] starting values of everything
     memset(&P, 0, sizeof P);
     P.x = W / 2; P.y = FLOOR_Y; P.dir = 1; P.lives = MAX_LIVES; P.onGround = true; P.blinkT = 2.f;
     Rv.x = 860; Rv.dir = -1; Rv.speed = 95; Rv.walk = 0; Rv.camo = 0; Rv.camoState = 0; Rv.camoTimer = frand(3.5f, 5.f);
@@ -459,6 +496,7 @@ static void resetGame() {
     gScore = gCaught = gMissed = gStolen = 0;
     gStationCD = 0; gAlarm = 0; gNextDrop = 1.0f; gEndDelay = -1; gPendingEnd = -1;
     gElapsed = 0; gClock = 0; gPaused = false;
+    // [POWERUP-SCHEDULE] {second, item type}: these are forced to appear at that time
     Sched s[4] = { {9, IT_SUIT, false}, {24, IT_SPEED, false}, {44, IT_SUIT, false}, {62, IT_SPEED, false} };
     for (int i = 0; i < 4; i++) sched[i] = s[i];
 }
@@ -477,6 +515,7 @@ static void endGame(int type) {
 // ============================================================================
 static int pickItemType() {
     for (int i = 0; i < 4; i++) if (!sched[i].done && gElapsed >= sched[i].t) { sched[i].done = true; return sched[i].type; }
+    // [ITEM-CHANCES] laugh 7% | canister 45% | sock/duck 38% | suit/speed 10%  (fixed, not based on progress)
     float r = frand(0, 1);
     if (r < 0.07f) return IT_LAUGH;
     if (r < 0.52f) return IT_CANISTER;
@@ -503,7 +542,7 @@ static void updateDoors(float dt, bool playing) {
         if (d.flash > 0) d.flash -= dt;
         switch (d.state) {
         case D_IDLE: {
-            float nx = d.x + d.vx * (1.f + 0.6f * pr) * dt;
+            float nx = d.x + d.vx * (1.f + 0.6f * pr) * dt;   // [DOOR-SPEED] up to +60% by end (base speed set in resetGame)
             float minX = DOOR_W / 2 + 26, maxX = W - DOOR_W / 2 - 26;
             if (nx < minX) { nx = minX; d.vx = fabsf(d.vx); }
             if (nx > maxX) { nx = maxX; d.vx = -fabsf(d.vx); }
@@ -533,6 +572,7 @@ static void updateDoors(float dt, bool playing) {
         for (int i = 0; i < 4; i++) if (doors[i].state == D_IDLE) idle[n++] = i;
         if (n) {
             Door& d = doors[idle[rand() % n]]; d.state = D_WARN; d.t = 0;
+            // [DROP-RATE] seconds until next drop: 1.45 at start -> 0.45 at end
             gNextDrop = (playing ? lerpf(1.45f, 0.45f, pr) : 2.2f) * frand(0.75f, 1.25f);
         } else gNextDrop = 0.2f;
     }
@@ -541,17 +581,17 @@ static void updateDoors(float dt, bool playing) {
 static void updatePlayer(float dt) {
     int input = (kD || kR ? 1 : 0) - (kA || kL ? 1 : 0);
     if (P.frozen > 0) { P.frozen -= dt; input = 0; gJumpQueued = false; }
-    float spd = 270.f * (P.speed > 0 ? 1.75f : 1.f);
+    float spd = 270.f * (P.speed > 0 ? 1.75f : 1.f);      // [MOVE-SPEED] 270 normal, x1.75 with speed boost
     if (input) P.dir = input;
     P.moving = input != 0;
     if (P.moving) P.walk += dt * 13.f;
     P.x += (input * spd + P.knock) * dt;
     P.knock *= powf(0.01f, dt); if (fabsf(P.knock) < 5) P.knock = 0;
-    if (gJumpQueued && P.onGround) { P.vy = 660; P.onGround = false; }
+    if (gJumpQueued && P.onGround) { P.vy = 660; P.onGround = false; }   // [JUMP] bigger = higher jump
     gJumpQueued = false;
-    P.vy -= 1750.f * dt; P.y += P.vy * dt;
+    P.vy -= 1750.f * dt; P.y += P.vy * dt;               // [GRAVITY] smaller = floatier jump
     if (P.y <= FLOOR_Y) { if (!P.onGround) P.squash = 1.f; P.y = FLOOR_Y; P.vy = 0; P.onGround = true; }
-    P.x = clampf(P.x, 32, W - 32);
+    P.x = clampf(P.x, 32, W - 32);                       // [SCREEN-EDGES] keep player on screen
     if (P.squash > 0) P.squash = std::max(0.f, P.squash - dt * 5);
     if (P.suit > 0) P.suit -= dt;
     if (P.speed > 0) P.speed -= dt;
@@ -563,11 +603,11 @@ static void updatePlayer(float dt) {
 }
 
 static void updateRival(float dt) {
-    Rv.speed = 95.f + 55.f * progress();
+    Rv.speed = 95.f + 55.f * progress();                 // [RIVAL-SPEED] 95 at start -> 150 at end
     Rv.x += Rv.dir * Rv.speed * dt; Rv.walk += dt * 9.f;
     if (Rv.x > W - 46) { Rv.x = W - 46; Rv.dir = -1; }
     if (Rv.x < 46) { Rv.x = 46; Rv.dir = 1; }
-    // camouflage state machine: visible -> fade out -> hidden -> fade in
+    // [RIVAL-CAMO] state machine: visible (4-6.5 s) -> fade out (0.7) -> hidden (2.2) -> fade in (0.7)
     Rv.camoTimer -= dt;
     switch (Rv.camoState) {
     case 0: Rv.camo = 0; if (Rv.camoTimer <= 0) { Rv.camoState = 1; Rv.camoTimer = 0.7f; } break;
@@ -575,7 +615,8 @@ static void updateRival(float dt) {
     case 2: Rv.camo = 1; if (Rv.camoTimer <= 0) { Rv.camoState = 3; Rv.camoTimer = 0.7f; } break;
     case 3: Rv.camo = std::max(0.f, Rv.camoTimer) / 0.7f; if (Rv.camoTimer <= 0) { Rv.camoState = 0; Rv.camoTimer = frand(4.f, 6.5f); } break;
     }
-    // collision with the player -> push the player back (no life lost)
+    // [RIVAL-PUSH] collision with the player -> push the player back (no life lost)
+    // boxes: player 48 wide x 78 tall, rival 80 wide x 112 tall; push strength = P.knock below
     float px0 = P.x - 24, px1 = P.x + 24, py1 = P.y + 78;
     float rx0 = Rv.x - 40, rx1 = Rv.x + 40, ry1 = FLOOR_Y + 112;
     if (px1 > rx0 && px0 < rx1 && P.y < ry1 && py1 > FLOOR_Y) {
@@ -593,6 +634,7 @@ static void updateRival(float dt) {
 }
 
 static void updateItems(float dt) {
+    // [FALL-SPEED] base speed per type below, multiplied by up to x2.35 by the end of the shift
     float mul = 1.f + 1.35f * progress();
     for (size_t i = 0; i < items.size(); i++) {
         Item& it = items[i];
@@ -608,14 +650,14 @@ static void updateItems(float dt) {
         if (fabsf(items[i].x - items[j].x) < hwi + hwj + 2 && items[i].y - hhi < items[j].y + hhj + 4)
             items[i].y = items[j].y + hhj + hhi + 4;
     }
-    float px0 = P.x - 26, px1 = P.x + 26, py0 = P.y, py1 = P.y + 80;
+    float px0 = P.x - 26, px1 = P.x + 26, py0 = P.y, py1 = P.y + 80;   // [HITBOX] player catch box 52 x 80
     float rx0 = Rv.x - 40, rx1 = Rv.x + 40, ry0 = FLOOR_Y, ry1 = FLOOR_Y + 112;
     for (size_t i = 0; i < items.size(); i++) {
         Item& it = items[i]; float hw, hh; itemHalf(it.type, hw, hh);
         float x0 = it.x - hw, x1 = it.x + hw, y0 = it.y - hh, y1 = it.y + hh;
         if (x1 > px0 && x0 < px1 && y1 > py0 && y0 < py1) {          // ---- player
             it.alive = false;
-            switch (it.type) {
+            switch (it.type) {                                          // [SCORING]
             case IT_CANISTER: gScore += 10; gCaught++; popup("+10", it.x, it.y + 20, PAL_BLUE); burst(it.x, it.y, 0.4f, 0.7f, 1, 14, 160); SND(sCatch); break;
             case IT_LAUGH: gScore += 50; gCaught++; popup("+50 LAUGH!", it.x, it.y + 20, PAL_GOLD); burst(it.x, it.y, 1, 0.85f, 0.2f, 24, 220); SND(sCatch); break;
             case IT_SUIT: P.suit = POWER_TIME; popup("HAZMAT SUIT!", it.x, it.y + 20, PAL_GOLD); burst(it.x, it.y, 1, 0.7f, 0.1f, 18, 180); SND(sPower); break;
@@ -625,11 +667,12 @@ static void updateItems(float dt) {
                 if (P.frozen > 0) {}
                 else if (P.suit > 0) popup("BLOCKED!", it.x, it.y + 20, PAL_GOLD);
                 else {
+                    // [TOXIC-HIT] lose a life, freeze 1 s, 1 s alarm flash
                     P.lives--; P.frozen = 1.0f; gAlarm = 1.0f; P.knock = 0;
                     popup("2319!", P.x, P.y + 110, PAL_RED); SND(sAlarm);
                 }
             }
-        } else if (!isToxic(it.type) && x1 > rx0 && x0 < rx1 && y1 > ry0 && y0 < ry1) {   // ---- rival steals
+        } else if (!isToxic(it.type) && x1 > rx0 && x0 < rx1 && y1 > ry0 && y0 < ry1) {   // ---- [STEAL] rival steals
             it.alive = false;
             if (it.type <= IT_LAUGH) gStolen++;
             popup("STOLEN!", it.x, it.y + 20, PAL_PURPLE); burst(it.x, it.y, 0.6f, 0.4f, 0.9f, 16, 150); SND(sSteal);
@@ -670,6 +713,7 @@ static void update(float dt) {
     updateDoors(dt, true);
     updateItems(dt);
     updateFx(dt);
+    // [WIN-LOSE] quota reached = win, no lives = lose, time up = shift over
     if (gScore >= QUOTA) endGame(END_QUOTA);
     else if (P.lives <= 0) { gEndDelay = 1.0f; gPendingEnd = END_LOSE; }
     else if (gElapsed >= SHIFT_TIME) endGame(END_SHIFT);
@@ -1157,7 +1201,7 @@ static void drawItem(const Item& it) {
 // ============================================================================
 //  HUD
 // ============================================================================
-static void drawHUD() {
+static void drawHUD() {                       // [HUD]
     float hb[3] = { 0.05f,0.05f,0.09f }, ht[3] = { 0.13f,0.13f,0.21f };
     quadGrad(0, HUD_Y0, W, H, hb, ht);
     glColor4f(1, 0.75f, 0.1f, 1); glLineWidth(2); seg(0, HUD_Y0, W, HUD_Y0); glLineWidth(1);
@@ -1234,7 +1278,7 @@ static void drawHUD() {
 // ============================================================================
 //  Scenes
 // ============================================================================
-static void drawWorld(bool play) {
+static void drawWorld(bool play) {            // [DRAW-ORDER] later = drawn on top
     drawBackground(gClock);
     drawRail();
     for (int i = 0; i < 4; i++) drawDoor(doors[i], i, play && gHover == i && !gPaused);
@@ -1252,7 +1296,8 @@ static void drawWorld(bool play) {
     }
     gCamo = 0;
     for (size_t i = 0; i < items.size(); i++) drawItem(items[i]);
-    // player
+    // [DRAW-PLAYER] player: translate to (P.x, P.y), flip with P.dir, then draw.
+    // To hide the player wrap these lines in an if, or set gCamo before drawing.
     float shiver = P.frozen > 0 ? sinf(gClock * 80) * 2 : 0;
     glPushMatrix(); glTranslatef(P.x + shiver, P.y, 0); glScalef((float)P.dir, 1, 1);
     drawMike(P.walk, P.moving && P.onGround, P.squash, P.blinkT < 0, P.frozen > 0 ? 1 : 0,
@@ -1364,7 +1409,7 @@ static void display() {
     else {
         drawWorld(true);
         drawHUD();
-        if (gAlarm > 0) {                     // 2319 alarm: screen flashes red / yellow
+        if (gAlarm > 0) {                     // [2319-FLASH] 2319 alarm: screen flashes red / yellow
             bool red = ((int)(gAlarm * 10)) % 2 == 0;
             if (red) glColor4f(1, 0.1f, 0.1f, 0.35f); else glColor4f(1, 0.9f, 0.1f, 0.30f);
             quad(0, 0, W, H);
@@ -1395,7 +1440,7 @@ static void updateHover() {
 }
 static void toScene(int x, int y) { gMouseX = x * W / winW; gMouseY = (winH - y) * H / winH; updateHover(); }
 
-static void onTimer(int) {
+static void onTimer(int) {                    // [FPS] runs every 16 ms (~60 FPS)
     int now = glutGet(GLUT_ELAPSED_TIME);
     float dt = clampf((now - gLastMs) / 1000.f, 0, 0.05f);
     gLastMs = now;
@@ -1407,6 +1452,7 @@ static void onTimer(int) {
 
 static void quit() { Audio::shutdown(); exit(0); }
 
+// [KEYS] A/D move, W/Space jump (arrows in onSpecial), P pause, R restart, ESC quit
 static void setKey(unsigned char k, bool down) {
     k = (unsigned char)tolower(k);
     if (k == 'a') kA = down;
@@ -1432,7 +1478,7 @@ static void onSpecialUp(int k, int, int) {
     if (k == GLUT_KEY_LEFT) kL = false;
     if (k == GLUT_KEY_RIGHT) kR = false;
 }
-static void onMouse(int btn, int state, int x, int y) {
+static void onMouse(int btn, int state, int x, int y) {   // [STATION-CLICK]
     toScene(x, y);
     if (state != GLUT_DOWN) return;
     if (gState == ST_START) { startGame(); return; }
@@ -1454,7 +1500,7 @@ static void reshape(int w, int h) {
     glMatrixMode(GL_MODELVIEW);
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) {             // [WINDOW]
     srand((unsigned)time(0));
     glutInit(&argc, argv);
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA);
